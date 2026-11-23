@@ -1,0 +1,4 @@
+[tools]
+crystal = "latest"
+go = "latest"
+java = "temurin-25"

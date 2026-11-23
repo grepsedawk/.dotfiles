@@ -2,3 +2,7 @@
 !.config/nvim/init.lua
 !.config/nvim/after/
 !.config/nvim/pack/
+!.config/nvim/spell/
+.config/nvim/spell/*.spl
+.config/gh/hosts.yml
+.config/jj/repos/
