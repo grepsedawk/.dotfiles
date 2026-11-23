@@ -29,7 +29,7 @@ bindsym $mod+z		gaps outer current plus 5
 bindsym $mod+Shift+z	gaps outer current minus 5
 
 focus_on_window_activation focus
-mouse_follows_focus yes
+mouse_follows_focus no
 
 # class                 border  bground text    indicator child_border
 client.focused          #6272A4 #6272A4 #F8F8F2 #6272A4   #6272A4
