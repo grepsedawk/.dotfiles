@@ -41,16 +41,16 @@ assert_no_delta 10 18000 1700604800 "$window_start"
 [[ $(usage_delta_color "-1") == "$C_OK" ]]
 [[ $(usage_delta_color "0") == "$C_FG" ]]
 
-rendered=$(printf '604800\t13\t1700604800\n' | usage_blocks "✨" "$window_start")
-[[ $(printf '[%s]\n' "$rendered" | jq -r '[.[].full_text] | join("|")') == "✨|13%|▼1%|07:00:00" ]]
+rendered=$(printf '604800\t13\t1700604800\n' | usage_blocks "🤖" "$window_start")
+[[ $(printf '[%s]\n' "$rendered" | jq -r '[.[].full_text] | join("|")') == "🤖|13%|▼1%|07:00:00" ]]
 [[ $(printf '[%s]\n' "$rendered" | jq -r '.[1].color') == "$C_OK" ]]
 [[ $(printf '[%s]\n' "$rendered" | jq -r '.[2].color') == "$C_OK" ]]
 [[ $(printf '[%s]\n' "$rendered" | jq -c '[.[].separator]') == '[false,false,false,null]' ]]
 
-rendered=$(printf '604800\t30\t1700604800\n' | usage_blocks "✨" "$window_start")
+rendered=$(printf '604800\t30\t1700604800\n' | usage_blocks "🤖" "$window_start")
 [[ $(printf '[%s]\n' "$rendered" | jq -r '.[2] | .full_text + " " + .color') == "▲16% $C_ALERT" ]]
 
-[[ -z $(printf '' | usage_blocks "✨" "$window_start") ]]
+[[ -z $(printf '' | usage_blocks "🤖" "$window_start") ]]
 
 [[ $(format_countdown 1700604800 "$(( 1700604800 - 2 * 86400 - 3 * 3600 - 4 * 60 - 59 ))") == "02:03:04" ]]
 [[ $(format_countdown 1700604800 1700604900) == "00:00:00" ]]
