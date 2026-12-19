@@ -39,41 +39,89 @@ attached_block() {
     "$(json_escape "$text")" "$color" "$gap"
 }
 
+attached_icon_block() {
+  local icon=$1 gap=$2
+  printf '{"full_text":"","icon":"%s","separator":false,"separator_block_width":%d}' \
+    "$(json_escape "$icon")" "$gap"
+}
+
+STATUS_ICONS_DIR="${STATUS_ICONS_DIR:-${BASH_SOURCE[0]%/*}/icons}"
+
+icon_block() {
+  local icon_name=$1 text=$2 color=${3:-$C_FG} fallback=${4:-}
+  local file="${STATUS_ICONS_DIR}/${icon_name}"
+  if [[ -f $file ]]; then
+    printf '{"full_text":"%s","color":"%s","icon":"%s"}' \
+      "$(json_escape "$text")" "$color" "$(json_escape "$file")"
+  elif [[ -n $fallback ]]; then
+    if [[ -n $text ]]; then
+      block "$fallback $text" "$color"
+    else
+      block "$fallback" "$color"
+    fi
+  else
+    block "$text" "$color"
+  fi
+}
+
+usage_icon() {
+  local file="${STATUS_ICONS_DIR}/$1" fallback=$2
+  if [[ -f $file ]]; then
+    printf '%s' "$file"
+  else
+    printf '%s' "$fallback"
+  fi
+}
+
 # --- collectors ---------------------------------------------------------------
 
 block_time() {
-  block "$(date '+%a %b %d  %H:%M:%S')" "$C_FG"
+  icon_block clock.png "$(date '+%a %b %d  %H:%M:%S')" "$C_FG"
 }
 
 block_battery() {
-  local raw pct charging icon color
-  raw=$(pmset -g batt 2>/dev/null)
-  pct=$(printf '%s' "$raw" | grep -oE '[0-9]+%' | head -1 | tr -d '%')
-  [[ -z $pct ]] && return 0
-  if printf '%s' "$raw" | grep -qiE '; charging'; then
-    charging=1
-  else
-    charging=0
+  local raw pct="" charging=0 power_source="" icon_name fallback color
+  if [[ -r /tmp/i3wm-osx-battery.$UID ]]; then
+    IFS=$'\t' read -r pct charging power_source < "/tmp/i3wm-osx-battery.$UID"
+    [[ $power_source == "AC Power" ]] && charging=1
+  fi
+  if [[ -z $pct ]]; then
+    raw=$(pmset -g batt 2>/dev/null)
+    pct=$(printf '%s' "$raw" | grep -oE '[0-9]+%' | head -1 | tr -d '%')
+    [[ -z $pct ]] && return 0
+    if printf '%s' "$raw" | grep -qiE 'AC Power|; charging'; then
+      charging=1
+    else
+      charging=0
+    fi
   fi
   if (( charging )); then
-    icon="⚡"
+    icon_name="battery-charging.png"
+    fallback="⚡"
   elif (( pct <= 20 )); then
-    icon="🪫"
+    icon_name="battery-low.png"
+    fallback="🪫"
   else
-    icon="🔋"
+    icon_name="battery.png"
+    fallback="🔋"
   fi
   if   (( pct > 50 )); then color=$C_OK
   elif (( pct > 20 )); then color=$C_WARN
   else                     color=$C_ALERT
   fi
-  block "$icon ${pct}%" "$color"
+  icon_block "$icon_name" "${pct}%" "$color" "$fallback"
 }
 
+WIFI_DEV=""
+STATUS_SHOW_NETWORK_DETAILS="${STATUS_SHOW_NETWORK_DETAILS:-0}"
 block_wifi() {
   local dev summary connected=0 ssid=""
-  dev=$(networksetup -listallhardwareports 2>/dev/null \
-    | awk '/^Hardware Port: Wi-Fi/{getline; print $2; exit}')
-  dev=${dev:-en0}
+  if [[ -z $WIFI_DEV ]]; then
+    WIFI_DEV=$(networksetup -listallhardwareports 2>/dev/null \
+      | awk '/^Hardware Port: Wi-Fi/{getline; print $2; exit}')
+    WIFI_DEV=${WIFI_DEV:-en0}
+  fi
+  dev=$WIFI_DEV
   summary=$(ipconfig getsummary "$dev" 2>/dev/null)
   printf '%s' "$summary" | grep -q 'LinkStatusActive : TRUE' && connected=1
   # The i3wm-osx daemon writes "$ssid\t$kind" here (kind=wifi|hotspot)
@@ -83,16 +131,23 @@ block_wifi() {
     IFS=$'\t' read -r ssid kind < /tmp/i3wm-osx-ssid.$UID
   fi
   if (( connected )); then
-    local icon="📶"
-    [[ $kind == hotspot ]] && icon="🔗"
-    local ip
-    ip=$(ipconfig getifaddr "$dev" 2>/dev/null)
-    local label="$icon"
-    [[ -n $ssid ]] && label="$label $ssid"
-    [[ -n $ip ]]   && label="$label ($ip)"
-    block "$label" "$C_FG"
+    local icon_name="wifi.png" fallback="📶"
+    if [[ $kind == hotspot ]]; then
+      icon_name="hotspot.png"
+      fallback="🔗"
+    fi
+    # SSID and IP stay hidden by default so they never leak into
+    # screenshots; set STATUS_SHOW_NETWORK_DETAILS=1 to show them.
+    local label=""
+    if [[ $STATUS_SHOW_NETWORK_DETAILS == 1 ]]; then
+      local ip
+      ip=$(ipconfig getifaddr "$dev" 2>/dev/null)
+      [[ -n $ssid ]] && label="$ssid"
+      [[ -n $ip ]]   && label="${label:+$label }($ip)"
+    fi
+    icon_block "$icon_name" "$label" "$C_FG" "$fallback"
   else
-    block "⚠ no wifi" "$C_ALERT"
+    icon_block wifi-off.png "no wifi" "$C_ALERT" "⚠"
   fi
 }
 
@@ -105,7 +160,7 @@ block_load() {
   elif (( pct < 150 )); then color=$C_WARN
   else                       color=$C_ALERT
   fi
-  block "load ${pct}%" "$color"
+  icon_block load.png "${pct}%" "$color" "load"
 }
 
 block_mem() {
@@ -118,43 +173,83 @@ block_mem() {
   elif (( pct > 10 )); then color=$C_WARN
   else                     color=$C_ALERT
   fi
-  block "mem ${pct}%" "$color"
+  icon_block memory.png "${pct}%" "$color" "mem"
 }
 
+DISK_PATH="${DISK_PATH:-/System/Volumes/Data}"
+block_disk() {
+  local target=$DISK_PATH pct free_gb color
+  [[ -d $target ]] || target="/"
+  IFS=$'\t' read -r pct free_gb < <(
+    df -k "$target" 2>/dev/null | awk 'NR==2 {
+      gsub(/%/, "", $5)
+      gb = ($4 * 1024) / 1000000000
+      if (gb < 10) printf "%s\t%.1fGB\n", $5, gb
+      else         printf "%s\t%.0fGB\n", $5, gb
+    }'
+  )
+  [[ $pct =~ ^[0-9]+$ && -n $free_gb ]] || return 0
+  if   (( pct < 75 )); then color=$C_OK
+  elif (( pct < 90 )); then color=$C_WARN
+  else                     color=$C_ALERT
+  fi
+  local file="${STATUS_ICONS_DIR}/disk.png"
+  if [[ -f $file ]]; then
+    printf '{"full_text":"%s","color":"%s","icon":"%s","separator":false,"separator_block_width":6},' \
+      "$(json_escape "${pct}%")" "$color" "$(json_escape "$file")"
+  else
+    attached_block "disk ${pct}%" "$color" 6
+    printf ','
+  fi
+  block "$free_gb" "$C_DIM"
+}
+
+VOLUME_CACHE="${VOLUME_CACHE:-/tmp/i3wm-osx-volume.$UID}"
 block_volume() {
-  local vol muted icon settings
-  # Single osascript call is far cheaper than two; gate with a timeout
-  # because osascript can hang briefly during display-sleep wakeups.
-  settings=$(/usr/bin/osascript -e 'tell (get volume settings) to return (output volume as text) & "|" & (output muted as text)' 2>/dev/null)
-  vol=${settings%%|*}
-  muted=${settings##*|}
+  local vol="" muted="" icon_name fallback settings
+  if [[ -r $VOLUME_CACHE ]]; then
+    IFS=$'\t' read -r vol muted < "$VOLUME_CACHE"
+  fi
+  if [[ -z $vol ]]; then
+    # Single osascript call is far cheaper than two; gate with a timeout
+    # because osascript can hang briefly during display-sleep wakeups.
+    settings=$(/usr/bin/osascript -e 'tell (get volume settings) to return (output volume as text) & "|" & (output muted as text)' 2>/dev/null)
+    vol=${settings%%|*}
+    muted=${settings##*|}
+  fi
   [[ -z $vol || $vol == "missing value" ]] && return 0
   if [[ $muted == "true" ]]; then
-    block "🔇 muted" "$C_DIM"
+    icon_block volume-muted.png "muted" "$C_DIM" "🔇"
   else
-    if   (( vol == 0 )); then icon="🔈"
-    elif (( vol < 50 )); then icon="🔉"
-    else                      icon="🔊"
+    if   (( vol == 0 )); then icon_name="volume-off.png";  fallback="🔈"
+    elif (( vol < 50 )); then icon_name="volume-low.png";  fallback="🔉"
+    else                      icon_name="volume-high.png"; fallback="🔊"
     fi
-    block "$icon ${vol}%" "$C_PURPLE"
+    # Purple number against the cyan speaker icons keeps the two distinct.
+    icon_block "$icon_name" "${vol}%" "$C_PURPLE" "$fallback"
   fi
 }
 
 # ISO-8601 or Unix timestamp to epoch. GNU date first, then BSD fallback.
 iso_to_epoch() {
-  local iso=$1 stripped epoch
+  local iso=$1 stripped epoch tz
   if [[ $iso =~ ^[0-9]+$ ]]; then
     printf '%s' "$iso"
     return 0
   fi
-  epoch=$(date -d "$iso" +%s 2>/dev/null)
-  [[ -n $epoch ]] && { printf '%s' "$epoch"; return 0; }
+  if [[ $OSTYPE != darwin* ]]; then
+    epoch=$(date -d "$iso" +%s 2>/dev/null)
+    [[ -n $epoch ]] && { printf '%s' "$epoch"; return 0; }
+  fi
   stripped=${iso%%.*}
   stripped=${stripped%%Z}
   stripped=${stripped%%+*}
   stripped=${stripped%%-[0-9][0-9]:[0-9][0-9]}
   if [[ $iso == *Z* || $iso == *+00:00* || $iso == *-00:00* ]]; then
     epoch=$(env TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%S" "$stripped" +%s 2>/dev/null)
+  elif [[ $iso =~ ([+-][0-9]{2}):([0-9]{2})$ ]]; then
+    tz="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+    epoch=$(date -j -f "%Y-%m-%dT%H:%M:%S%z" "${stripped}${tz}" +%s 2>/dev/null)
   else
     epoch=$(date -j -f "%Y-%m-%dT%H:%M:%S" "$stripped" +%s 2>/dev/null)
   fi
@@ -162,14 +257,18 @@ iso_to_epoch() {
   return 1
 }
 
-# Time until reset as DD:HH:MM.
+# Time until reset as DD:HH:MM, or HH:MM for sub-day windows.
 format_countdown() {
-  local reset_at=$1 now=$2 epoch left
+  local reset_at=$1 now=$2 window=${3:-86400} epoch left
   [[ -z $reset_at || $reset_at == null ]] && return 0
   epoch=$(iso_to_epoch "$reset_at") || return 0
   left=$(( epoch - now ))
   (( left < 0 )) && left=0
-  printf '%02d:%02d:%02d' "$(( left / 86400 ))" "$(( left % 86400 / 3600 ))" "$(( left % 3600 / 60 ))"
+  if (( window < 86400 )); then
+    printf '%02d:%02d' "$(( left / 3600 ))" "$(( left % 3600 / 60 ))"
+  else
+    printf '%02d:%02d:%02d' "$(( left / 86400 ))" "$(( left % 86400 / 3600 ))" "$(( left % 3600 / 60 ))"
+  fi
 }
 
 usage_pct_color() {
@@ -192,16 +291,25 @@ usage_window_label() {
 }
 
 usage_weekly_delta() {
-  local pct=$1 seconds=$2 reset_at=$3 now=${4:-$(date +%s)}
+  local pct=$1 seconds=$2 reset_at=$3 now=${4:-$(date +%s)} end_at=${5:-}
   [[ $pct =~ ^[0-9]+$ && $seconds == 604800 && $now =~ ^[0-9]+$ ]] || return 1
 
-  local reset_epoch start_epoch day target delta
+  local reset_epoch start_epoch duration end_epoch total_days day target delta
   reset_epoch=$(iso_to_epoch "$reset_at") || return 1
   start_epoch=$(( reset_epoch - seconds ))
   (( now >= start_epoch && now < reset_epoch )) || return 1
 
+  duration=$seconds
+  if [[ -n $end_at ]] && end_epoch=$(iso_to_epoch "$end_at"); then
+    if (( end_epoch > start_epoch && end_epoch < reset_epoch )); then
+      duration=$(( end_epoch - start_epoch ))
+    fi
+  fi
+
+  total_days=$(( (duration + 86399) / 86400 ))
   day=$(( (now - start_epoch) / 86400 + 1 ))
-  target=$(( (100 * day + 3) / 7 ))
+  if (( day > total_days )); then day=$total_days; fi
+  target=$(( (100 * day + total_days / 2) / total_days ))
   delta=$(( pct - target ))
 
   if (( delta > 0 )); then
@@ -224,11 +332,16 @@ usage_delta_color() {
 
 # Prints "gap<TAB>color<TAB>text" per piece of one usage window.
 usage_window_pieces() {
-  local seconds=$1 pct=$2 reset_at=$3 now=$4
-  local delta arrow countdown
-  (( seconds == 604800 )) || printf '5\t%s\t%s\n' "$C_DIM" "$(usage_window_label "$seconds")"
+  local seconds=$1 pct=$2 reset_at=$3 now=$4 end_at=${5:-}
+  local delta arrow countdown display_reset=$reset_at reset_epoch end_epoch
+  if [[ -n $end_at ]] && reset_epoch=$(iso_to_epoch "$reset_at") && end_epoch=$(iso_to_epoch "$end_at"); then
+    if (( end_epoch > reset_epoch - seconds && end_epoch < reset_epoch )); then
+      display_reset=$end_epoch
+    fi
+  fi
+  (( seconds == 604800 || seconds == 18000 )) || printf '5\t%s\t%s\n' "$C_DIM" "$(usage_window_label "$seconds")"
   printf '8\t%s\t%s%%\n' "$(usage_pct_color "$pct")" "$pct"
-  if delta=$(usage_weekly_delta "$pct" "$seconds" "$reset_at" "$now"); then
+  if delta=$(usage_weekly_delta "$pct" "$seconds" "$reset_at" "$now" "$end_at"); then
     case $delta in
       +*) arrow="▲${delta#+}" ;;
       -*) arrow="▼${delta#-}" ;;
@@ -236,7 +349,7 @@ usage_window_pieces() {
     esac
     printf '8\t%s\t%s%%\n' "$(usage_delta_color "$delta")" "$arrow"
   fi
-  countdown=$(format_countdown "$reset_at" "$now")
+  countdown=$(format_countdown "$display_reset" "$now" "$seconds")
   [[ -n $countdown ]] && printf '16\t%s\t%s\n' "$C_DIM" "$countdown"
   return 0
 }
@@ -251,7 +364,7 @@ usage_cache_ready() {
     age=999999
   fi
   if (( age > ttl )); then
-    ( "$refresh" ) &
+    ( "$refresh" ) </dev/null >/dev/null 2>&1 &
     disown 2>/dev/null || true
   fi
   [[ -f $cache ]]
@@ -259,17 +372,21 @@ usage_cache_ready() {
 
 # Reads "seconds<TAB>pct<TAB>reset_at" lines on stdin.
 usage_blocks() {
-  local icon=$1 now=$2 seconds pct reset_at
+  local icon=$1 now=$2 end_at=${3:-} seconds pct reset_at
   local pieces=()
   while IFS=$'\t' read -r seconds pct reset_at; do
     [[ $seconds =~ ^[0-9]+$ && $pct =~ ^[0-9]+$ ]] || continue
     while IFS= read -r piece; do
       pieces+=("$piece")
-    done < <(usage_window_pieces "$seconds" "$pct" "$reset_at" "$now")
+    done < <(usage_window_pieces "$seconds" "$pct" "$reset_at" "$now" "$end_at")
   done
   (( ${#pieces[@]} )) || return 0
 
-  attached_block "$icon" "$C_FG" 2
+  if [[ -f $icon ]]; then
+    attached_icon_block "$icon" 6
+  else
+    attached_block "$icon" "$C_FG" 2
+  fi
   local i gap color text last=$(( ${#pieces[@]} - 1 ))
   for (( i = 0; i <= last; i++ )); do
     IFS=$'\t' read -r gap color text <<<"${pieces[i]}"
@@ -324,7 +441,61 @@ block_claude() {
     | select(.[1] != null)
     | [.[0], (.[1].utilization // 0 | round), (.[1].resets_at // "")]
     | @tsv
-  ' "$CLAUDE_CACHE" 2>/dev/null | usage_blocks "🤖" "$now"
+  ' "$CLAUDE_CACHE" 2>/dev/null | usage_blocks "$(usage_icon claude.png "🤖")" "$now"
+}
+
+AGY_CACHE="/tmp/agy/i3wm-osx-usage-cache.json"
+AGY_CACHE_TTL=180
+AGY_REFRESH_COOLDOWN=30
+
+agy_bin() {
+  if [[ -n ${AGY_BIN:-} && -x $AGY_BIN ]]; then
+    printf '%s' "$AGY_BIN"
+  elif command -v agy >/dev/null 2>&1; then
+    command -v agy
+  elif [[ -x $HOME/.local/bin/agy ]]; then
+    printf '%s' "$HOME/.local/bin/agy"
+  fi
+}
+
+agy_refresh() {
+  local bin lock now lock_mtime response tmp
+  bin=$(agy_bin)
+  [[ -z $bin ]] && return 0
+  lock="${AGY_CACHE}.lock"
+  now=$(date +%s)
+  if [[ -f $lock ]]; then
+    lock_mtime=$(stat -f %m "$lock" 2>/dev/null || echo 0)
+    (( now - lock_mtime < AGY_REFRESH_COOLDOWN )) && return 0
+  fi
+  mkdir -p "${AGY_CACHE%/*}"
+  touch "$lock"
+  response=$("$bin" usage --json 2>/dev/null)
+  [[ -z $response ]] && return 0
+  printf '%s' "$response" | jq -e '.status == "SUCCESS" and (.command.data.groups | type == "array")' >/dev/null 2>&1 || return 0
+  tmp="$AGY_CACHE.tmp.$$"
+  printf '%s' "$response" >"$tmp" && mv "$tmp" "$AGY_CACHE"
+}
+
+block_agy() {
+  (( HAVE_JQ )) || return 0
+  local now=${1:-$(date +%s)}
+  usage_cache_ready "$AGY_CACHE" "$AGY_CACHE_TTL" agy_refresh "$now" || return 0
+  jq -r '
+    [(.command.data.groups // [])[] | select((.name // "") | test("^Gemini"; "i"))][0] // empty
+    | .buckets // []
+    | [
+        [18000, ([.[] | select(.window == "5h")][0])],
+        [604800, ([.[] | select(.window == "weekly")][0])]
+      ][]
+    | select(.[1] != null)
+    | [
+        .[0],
+        ((1 - (.[1].remaining_fraction // 0)) * 100 | round | if . < 0 then 0 elif . > 100 then 100 else . end),
+        (.[1].reset_time // "")
+      ]
+    | @tsv
+  ' "$AGY_CACHE" 2>/dev/null | usage_blocks "$(usage_icon antigravity.png "🚀")" "$now"
 }
 
 GH_CACHE="/tmp/i3wm-osx-gh-notif.$UID"
@@ -342,7 +513,7 @@ block_gh() {
   if (( age > GH_CACHE_TTL )); then
     # Refresh in background; this cycle uses the previous value (or skips).
     ( gh api notifications --jq length >"$GH_CACHE.tmp" 2>/dev/null \
-        && mv "$GH_CACHE.tmp" "$GH_CACHE" ) &
+        && mv "$GH_CACHE.tmp" "$GH_CACHE" ) </dev/null >/dev/null 2>&1 &
     disown 2>/dev/null || true
   fi
   [[ -f $GH_CACHE ]] || return 0
@@ -352,25 +523,32 @@ block_gh() {
   (( n > 0 )) || return 0
   local color=$C_WARN
   (( n >= 5 )) && color=$C_ALERT
-  block "GH 🐙 $n" "$color"
+  icon_block github.png "$n" "$color" "GH 🐙"
 }
 
-emit() {
-  # Order: leftmost first in code, but bar renders right-to-left,
-  # so we put time LAST so it appears rightmost.
-  local parts=()
-  local b
-  b=$(block_gh);       [[ -n $b ]] && parts+=("$b")
-  b=$(block_claude);   [[ -n $b ]] && parts+=("$b")
-  b=$(block_volume);   [[ -n $b ]] && parts+=("$b")
-  b=$(block_mem);      [[ -n $b ]] && parts+=("$b")
-  b=$(block_load);     [[ -n $b ]] && parts+=("$b")
-  b=$(block_wifi);     [[ -n $b ]] && parts+=("$b")
-  b=$(block_battery);  [[ -n $b ]] && parts+=("$b")
-  b=$(block_time);     [[ -n $b ]] && parts+=("$b")
+B_GH=""
+B_CLAUDE=""
+B_AGY=""
+B_VOLUME=""
+B_MEM=""
+B_LOAD=""
+B_DISK=""
+B_WIFI=""
+B_BATTERY=""
+B_TIME=""
+SLOW_LAST_RUN=0
+SLOW_INTERVAL=30
+SLOW_SIG=""
+WAKE_EVENT="all"
 
+slow_cache_signature() {
+  stat -f %m "$GH_CACHE" "$CLAUDE_CACHE" "$AGY_CACHE" 2>/dev/null | tr '\n' ':'
+}
+
+render_cached() {
   local joined="" first=1 p
-  for p in "${parts[@]}"; do
+  for p in "$B_GH" "$B_CLAUDE" "$B_AGY" "$B_VOLUME" "$B_MEM" "$B_LOAD" "$B_DISK" "$B_WIFI" "$B_BATTERY" "$B_TIME"; do
+    [[ -n $p ]] || continue
     if (( first )); then
       joined="$p"; first=0
     else
@@ -380,12 +558,65 @@ emit() {
   printf '[%s]\n' "$joined"
 }
 
+emit() {
+  # Order: leftmost first in code, but bar renders right-to-left,
+  # so we put time LAST so it appears rightmost.
+  local target=${1:-all}
+  case $target in
+    battery)
+      B_BATTERY=$(block_battery)
+      B_TIME=$(block_time)
+      ;;
+    volume)
+      B_VOLUME=$(block_volume)
+      B_TIME=$(block_time)
+      ;;
+    wifi)
+      B_WIFI=$(block_wifi)
+      B_TIME=$(block_time)
+      ;;
+    *)
+      local now sig
+      now=$(date +%s)
+      sig=$(slow_cache_signature)
+      if (( SLOW_LAST_RUN == 0 || now - SLOW_LAST_RUN >= SLOW_INTERVAL )) || [[ $sig != "$SLOW_SIG" ]]; then
+        B_GH=$(block_gh)
+        B_CLAUDE=$(block_claude)
+        B_AGY=$(block_agy)
+        SLOW_LAST_RUN=$now
+        SLOW_SIG=$(slow_cache_signature)
+      fi
+      B_VOLUME=$(block_volume)
+      B_MEM=$(block_mem)
+      B_LOAD=$(block_load)
+      B_DISK=$(block_disk)
+      B_WIFI=$(block_wifi)
+      B_BATTERY=$(block_battery)
+      B_TIME=$(block_time)
+      ;;
+  esac
+  render_cached
+}
+
+wait_cycle() {
+  local start=$SECONDS line=""
+  WAKE_EVENT="all"
+  if read -r -t 3 line; then
+    WAKE_EVENT=${line:-all}
+    return 0
+  fi
+  if (( SECONDS - start < 2 )); then
+    sleep 3
+  fi
+}
+
 main() {
   # i3status JSON protocol header (parser tolerates plain JSON arrays too).
   printf '{"version":1}\n[\n'
+  WAKE_EVENT="all"
   while :; do
-    emit
-    sleep 3
+    emit "$WAKE_EVENT"
+    wait_cycle
   done
 }
 
